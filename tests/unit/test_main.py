@@ -39,6 +39,22 @@ async def test_a_command_retries_a_cluster_busy_electing(monkeypatch):
         await main.retried(always_busy)
 
 
+async def test_a_command_retries_a_write_while_the_stream_has_no_leader(monkeypatch):
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(main.asyncio, "sleep", no_wait)
+    answers = iter([nats.js.errors.NoStreamResponseError(), None])
+
+    async def put():
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+
+    await main.retried(put)
+    assert next(answers, "done") == "done"
+
+
 async def always_busy():
     raise nats.errors.TimeoutError()
 

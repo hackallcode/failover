@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 import nats
-from nats.js.errors import ServiceUnavailableError
+from nats.js.errors import NoStreamResponseError, ServiceUnavailableError
 
 from failover.agent import Action, Agent, Settings, Status
 from failover.api import Api
@@ -194,7 +194,8 @@ async def stop(config: Config) -> None:
 
 
 CLI_ATTEMPTS = 5
-TRANSIENT = (nats.errors.TimeoutError, nats.errors.NoRespondersError, ServiceUnavailableError)
+# A write to a stream with no leader yet raises NoStreamResponseError, where a read raises NoRespondersError.
+TRANSIENT = (nats.errors.TimeoutError, nats.errors.NoRespondersError, NoStreamResponseError, ServiceUnavailableError)
 
 
 async def retried(action):
