@@ -10,6 +10,7 @@ import nats
 import pytest
 from nats.js.api import KeyValueConfig
 from nats.js.errors import KeyWrongLastSequenceError
+from nats.js.manager import JetStreamManager
 
 from failover.buckets import bucket
 from failover.snapshots import REBASE_EVERY, Database, SnapshotReplica, snapshot
@@ -301,6 +302,22 @@ async def test_shipping_starts_over_after_the_bucket_failed_to_answer(js, tmp_pa
     await leader.replicate()
     await eventually(lambda: leader.local().get("main"))
     await leader.stop_replicating(graceful=False)
+
+
+async def test_a_standby_stopped_while_its_watch_opens_leaves_no_subscription(js, tmp_path, monkeypatch):
+    standby = await node(js, f"svc{uuid.uuid4().hex[:8]}", tmp_path / "a")
+    before, opening, consumer_info = set(js._nc._subs), asyncio.Event(), JetStreamManager.consumer_info
+
+    async def slow(*args, **kwargs):
+        opening.set()
+        await asyncio.sleep(0.2)
+        return await consumer_info(*args, **kwargs)
+
+    monkeypatch.setattr(JetStreamManager, "consumer_info", slow)
+    await standby.follow()
+    await asyncio.wait_for(opening.wait(), 5)
+    await standby.stop_following()
+    assert set(js._nc._subs) == before
 
 
 async def test_a_standby_that_cannot_write_its_copy_says_why_and_follows_again(js, tmp_path, caplog):
