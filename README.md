@@ -14,9 +14,9 @@ keep a standby copy of its databases and stay stopped.
   leader still serves.
 - **State**: the leader checks its databases every second and, on a change, writes the pages that differ from the
   database's last compressed image in the same bucket; once they outweigh a quarter of the image, or the image is a
-  day old, it writes a new image instead. Every write compares the key's revision, so a node that lost the lease
-  cannot overwrite a newer one. Standbys watch the bucket and rebuild their copy from each image and delta as it
-  arrives; nothing polls.
+  day old, it writes a new image instead, as it does first thing in its term. Every write compares the key's
+  revision, so a node that lost the lease cannot overwrite a newer one. Standbys watch the bucket and rebuild their
+  copy from each image and delta as it arrives; nothing polls.
   The leader records the newest replicated revisions (the position) in KV; a new leader starts only from a
   database that reaches it: its own, if it wrote the position and is not behind it; a standby copy that caught up;
   or the image and delta in the bucket. Meant for small databases: an image travels as one NATS message of at most

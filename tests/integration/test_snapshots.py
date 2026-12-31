@@ -241,7 +241,6 @@ async def test_a_delta_over_another_image_is_neither_restored_nor_in_the_way(js,
     await old.ship_once({})
     padded(new.databases[0].path, range(1000, 1100))
     await new.load()
-    new.bases["main"] = None
     await new.ship_once({})
 
     padded(old.databases[0].path, [100])
@@ -255,6 +254,40 @@ async def test_a_delta_over_another_image_is_neither_restored_nor_in_the_way(js,
     assert rows(old.databases[0].path) == list(range(1000, 1101))
 
 
+async def test_a_leader_that_wakes_up_cannot_write_its_image_over_the_deltas_of_the_next_one(js, tmp_path):
+    service = f"svc{uuid.uuid4().hex[:8]}"
+    old, new = await node(js, service, tmp_path / "a"), await node(js, service, tmp_path / "b")
+    padded(old.databases[0].path, range(100))
+    await old.load()
+    await old.ship_once({})
+    await new.restore({"main"})
+    await new.load()
+    for n in (100, 101):
+        padded(new.databases[0].path, [n])
+        await new.ship_once({})
+
+    padded(old.databases[0].path, range(1000, 1200))
+    with pytest.raises(KeyWrongLastSequenceError):
+        await old.ship_once({})
+    assert (await old.restore({"main"})) == {"main": new.shipped_revisions["main"]}
+    assert rows(old.databases[0].path) == list(range(102))
+
+
+async def test_each_term_starts_with_an_image(js, tmp_path):
+    leader = await node(js, f"svc{uuid.uuid4().hex[:8]}", tmp_path / "a")
+    db = leader.databases[0]
+    images = []
+    for term in range(2):
+        await leader.follow()
+        await leader.stop_following()
+        await leader.load()
+        for n in range(2):
+            padded(db.path, range(100) if not term and not n else [n])
+            await leader.ship_once({})
+            images.append((await leader.latest(db))[1])
+    assert images[0] == images[1] < images[2] == images[3] < leader.shipped_revisions["main"]
+
+
 async def test_a_delta_over_an_older_image_does_not_overwrite_one_over_a_newer_image(js, tmp_path):
     service = f"svc{uuid.uuid4().hex[:8]}"
     old, new = await node(js, service, tmp_path / "a"), await node(js, service, tmp_path / "b")
@@ -263,7 +296,6 @@ async def test_a_delta_over_an_older_image_does_not_overwrite_one_over_a_newer_i
     await old.ship_once({})
     padded(new.databases[0].path, range(1000, 1100))
     await new.load()
-    new.bases["main"] = None
     await new.ship_once({})
     padded(new.databases[0].path, [1100])
     await new.ship_once({})

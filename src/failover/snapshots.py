@@ -3,9 +3,10 @@
 Each database has two keys: `<db>` holds a compressed image, `<db>.delta` the pages that differ from that image now,
 so a change ships only its pages and a reader needs no history. Once the pages outweigh a share of the image, the
 leader writes a new image. The version of a database is the revision of the last of its writes; every write compares
-the key's revision, so a node that lost the lease cannot overwrite a newer one. A write left unanswered may land yet:
-it is sent again as it is before any other, so the next write neither builds on a revision it does not know nor takes
-this node's own write for another's.
+the key's revision, so a node that lost the lease cannot overwrite a newer one. Deltas leave the image's revision as it
+is, so a leader starts its term with an image: over deltas alone, the last leader waking up could still write its own.
+A write left unanswered may land yet: it is sent again as it is before any other, so the next write neither builds on a
+revision it does not know nor takes this node's own write for another's.
 """
 import asyncio
 import hashlib
@@ -156,6 +157,7 @@ class SnapshotReplica:
         self.image_revisions: dict[str, int] = {}
         self.delta_revisions: dict[str, int] = {}
         self.unanswered: tuple[str, bytes, int] | None = None
+        self.imaged_this_term: set[str] = set()
 
     def key(self, db: Database) -> str:
         return f"{self.prefix}{db.name}"
@@ -241,6 +243,7 @@ class SnapshotReplica:
             os.replace(version_file(db.standby), version_file(db.path))
 
     async def follow(self) -> None:
+        self.imaged_this_term.clear()
         if self.following is not None and self.following.done():
             if not self.following.cancelled() and self.following.exception():
                 log.warning("standby: %r", self.following.exception())
@@ -347,8 +350,8 @@ class SnapshotReplica:
             self.unshipped_since = time.monotonic()
 
     async def ship(self, db: Database, image: bytes) -> int:
-        """The changed pages while they stay a small share of the image, else a new image."""
-        base = self.bases.get(db.name)
+        """The changed pages while they stay a small share of an image of this term, else a new image."""
+        base = self.bases.get(db.name) if db.name in self.imaged_this_term else None
         delta = await asyncio.to_thread(diff, base.image, image, base.revision) if base else None
         if (delta is not None and len(delta) <= base.compressed * REBASE_SHARE
                 and time.monotonic() - base.since < REBASE_EVERY):
@@ -361,6 +364,7 @@ class SnapshotReplica:
         revision = await self.write(self.key(db), compressed, self.image_revisions[db.name])
         self.bases[db.name] = Base(image, revision, len(compressed), time.monotonic())
         self.image_revisions[db.name] = revision
+        self.imaged_this_term.add(db.name)
         return revision
 
     async def write(self, key: str, data: bytes, last: int, base_revision: int | None = None) -> int:
