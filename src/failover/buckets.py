@@ -1,3 +1,7 @@
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from nats.js import JetStreamContext
 from nats.js.api import KeyValueConfig
 from nats.js.errors import NotFoundError
@@ -31,3 +35,21 @@ async def exact(js: JetStreamContext, bucket_name: str, key: str) -> tuple[bytes
     except NotFoundError:
         return None, 0
     return msg.data or None, msg.seq
+
+
+@asynccontextmanager
+async def watching(kv: KeyValue, keys: str) -> AsyncIterator[KeyValue.KeyWatcher]:
+    """nats-py keeps the subscription of a watch cancelled while it opens, and buffers what nobody reads: such a watch
+    is left to open, then stopped."""
+    opening = asyncio.ensure_future(kv.watch(keys))
+    try:
+        watcher = await asyncio.shield(opening)
+    except asyncio.CancelledError:
+        await asyncio.wait([opening])
+        if opening.exception() is None:
+            await opening.result().stop()
+        raise
+    try:
+        yield watcher
+    finally:
+        await watcher.stop()

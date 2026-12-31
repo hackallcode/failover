@@ -18,7 +18,7 @@ from nats.js.errors import APIError, KeyNotFoundError, KeyWrongLastSequenceError
 from nats.js.kv import KeyValue
 
 from failover.agent import LeaseLost, RevisionMoved
-from failover.buckets import WRONG_LAST_SEQUENCE, bucket, exact, stream
+from failover.buckets import WRONG_LAST_SEQUENCE, bucket, exact, stream, watching
 from failover.domain import Desired, Position
 
 HISTORY_LENGTH = 50
@@ -60,15 +60,12 @@ class NatsElection:
         await asyncio.gather(self.follow_key(self.k_lease), self.follow_key(self.k_desired))
 
     async def follow_key(self, key: str) -> None:
-        watcher = await self.kv.watch(key)
-        try:
+        async with watching(self.kv, key) as watcher:
             async for entry in watcher:
                 if entry is not None:
                     self.pushed[key] = Pushed(entry.value, time.monotonic())
                 elif key not in self.pushed:  # the marker after the current values: the key has none
                     self.pushed[key] = Pushed(None, time.monotonic())
-        finally:
-            await watcher.stop()
 
     def latest(self, key: str) -> Pushed | None:
         """None until the watch delivered the key; a watch that died says why and starts over."""

@@ -16,6 +16,7 @@ import struct
 import tempfile
 import time
 import zlib
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from nats.js import JetStreamContext
 from nats.js.errors import KeyWrongLastSequenceError
 from nats.js.kv import KeyValue
 
-from failover.buckets import exact, stream
+from failover.buckets import exact, stream, watching
 from failover.domain import Txids
 
 log = logging.getLogger(__name__)
@@ -79,8 +80,10 @@ def install(path: Path, data: bytes, version: int) -> None:
 
 
 def snapshot(path: Path) -> bytes:
-    """A consistent image under a live writer; a read-only connection never checkpoints its journal."""
-    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as source, sqlite3.connect(":memory:") as copy:
+    """A consistent image under a live writer; a read-only connection never checkpoints its journal. A connection left
+    open holds its copy of the database until the garbage collector finds it."""
+    with (closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as source,
+          closing(sqlite3.connect(":memory:")) as copy):
         source.backup(copy)
         return copy.serialize()
 
@@ -251,8 +254,7 @@ class SnapshotReplica:
         images = {self.key(db): db for db in self.databases}
         deltas = {self.delta_key(db): db for db in self.databases}
         bases: dict[str, tuple[bytes, int]] = {}
-        watcher = await self.kv.watch(f"{self.prefix}>")
-        try:
+        async with watching(self.kv, f"{self.prefix}>") as watcher:
             async for entry in watcher:
                 if entry is None or not entry.value:
                     continue
@@ -270,8 +272,6 @@ class SnapshotReplica:
                     continue
                 self.installing = asyncio.create_task(asyncio.to_thread(install, db.standby, image, entry.revision))
                 await asyncio.shield(self.installing)
-        finally:
-            await watcher.stop()
 
     async def stop_following(self) -> None:
         """A thread cannot be cancelled: the copy it is writing lands before the standby files are touched."""
